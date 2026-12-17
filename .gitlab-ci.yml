@@ -1,0 +1,204 @@
+---
+# GitLab CI/CD — llm-proxy 1.0.0
+#
+# Стейджи:
+#   build   — сборка fat jar
+#   test    — модульные тесты (JUnit-отчёт в интерфейсе GitLab)
+#   sast    — GitLab SAST + Dependency Scanning + собственный Semgrep
+#   sbom    — генерация CycloneDX SBOM, опциональная отправка в Dependency-Track
+#   package — Docker-образ (только default-ветка и теги)
+
+# Шаблоны безопасности GitLab — подключаем первыми, чтобы переопределения ниже работали
+include:
+  - template: Security/SAST.gitlab-ci.yml
+  - template: Security/Dependency-Scanning.gitlab-ci.yml
+
+# глобальные настройки
+default:
+  image: eclipse-temurin:21-jdk-alpine
+  interruptible: true
+  before_script:
+    - chmod +x ./gradlew
+
+variables:
+  GRADLE_OPTS: "-Dorg.gradle.daemon=false -Dorg.gradle.caching=false"
+  GRADLE_USER_HOME: "$CI_PROJECT_DIR/.gradle"
+  # Реестр образов — при необходимости переопределить в GitLab CI/CD → Variables
+  IMAGE_NAME: "$CI_REGISTRY_IMAGE/llm-proxy"
+
+stages:
+  - build
+  - test
+  - sast
+  - sbom
+  - package
+
+# общий кэш Gradle
+.gradle-cache: &gradle-cache
+  cache:
+    key:
+      files:
+        - gradle/wrapper/gradle-wrapper.properties
+        - build.gradle.kts
+    paths:
+      - .gradle/caches/
+      - .gradle/wrapper/
+
+# ════════════════════════════════════════════════════════════════════════════
+# СТЕЙДЖ: build
+# ════════════════════════════════════════════════════════════════════════════
+build:
+  stage: build
+  <<: *gradle-cache
+  script:
+    - ./gradlew --no-daemon assemble
+  artifacts:
+    name: "jar-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - build/libs/llm-proxy.jar
+    expire_in: 1 day
+
+# ════════════════════════════════════════════════════════════════════════════
+# СТЕЙДЖ: test
+# ════════════════════════════════════════════════════════════════════════════
+test:
+  stage: test
+  <<: *gradle-cache
+  script:
+    - ./gradlew --no-daemon test
+  artifacts:
+    when: always
+    reports:
+      junit: build/test-results/test/TEST-*.xml
+    paths:
+      - build/reports/tests/
+    expire_in: 7 days
+
+# ════════════════════════════════════════════════════════════════════════════
+# СТЕЙДЖ: sast
+# Шаблон GitLab автоматически добавляет spotbugs-sast и semgrep-sast.
+# Переносим их в наш стейдж и добавляем собственный Semgrep
+# с наборами правил OWASP / секреты / Kotlin.
+# ════════════════════════════════════════════════════════════════════════════
+
+# переносим задания из шаблонов в стейдж sast
+spotbugs-sast:
+  stage: sast
+
+semgrep-sast:
+  stage: sast
+
+gemnasium-maven-dependency_scanning:
+  stage: sast
+
+sast:semgrep-custom:
+  stage: sast
+  image: returntocorp/semgrep:latest
+  before_script: []
+  script:
+    - semgrep ci
+        --config "p/java"
+        --config "p/kotlin"
+        --config "p/secrets"
+        --config "p/owasp-top-ten"
+        --sarif-output build/semgrep-custom.sarif
+        --no-autofix
+        --error || true
+  allow_failure: true
+  artifacts:
+    when: always
+    reports:
+      sast: build/semgrep-custom.sarif
+    paths:
+      - build/semgrep-custom.sarif
+    expire_in: 7 days
+
+# ════════════════════════════════════════════════════════════════════════════
+# СТЕЙДЖ: sbom
+# CycloneDX BOM формируется плагином Gradle (org.cyclonedx.bom).
+# Результат: build/reports/bom.json и bom.xml (формат CycloneDX 1.5).
+# Опционально: отправка на сервер Dependency-Track через DT_API_URL + DT_API_KEY.
+# ════════════════════════════════════════════════════════════════════════════
+sbom:generate:
+  stage: sbom
+  <<: *gradle-cache
+  script:
+    - ./gradlew --no-daemon cyclonedxBom
+    - |
+      python3 - << 'EOF'
+      import json, sys
+      try:
+          bom = json.load(open("build/reports/bom.json"))
+          components = bom.get("components", [])
+          print(f"Компонентов в SBOM: {len(components)}")
+          for c in components[:15]:
+              print(f"  {c.get('group','')}/{c.get('name')}@{c.get('version','?')}")
+          if len(components) > 15:
+              print(f"  ... и ещё {len(components) - 15}")
+      except Exception as e:
+          print(f"Не удалось прочитать SBOM: {e}", file=sys.stderr)
+      EOF
+  artifacts:
+    name: "sbom-$CI_COMMIT_SHORT_SHA"
+    paths:
+      - build/reports/bom.json
+      - build/reports/bom.xml
+    expire_in: 30 days
+
+# Отправка SBOM в Dependency-Track.
+# Выполняется только при наличии DT_API_URL и DT_API_KEY
+# (задать в GitLab CI/CD → Variables как masked/protected).
+sbom:dependency-track:
+  stage: sbom
+  image: alpine:3.20
+  needs: ["sbom:generate"]
+  before_script: []
+  rules:
+    - if: '$DT_API_URL && $DT_API_KEY'
+  script:
+    - apk add --no-cache curl
+    - |
+      curl -s --fail -X PUT "${DT_API_URL}/api/v1/bom" \
+        -H "X-Api-Key: ${DT_API_KEY}" \
+        -H "Content-Type: multipart/form-data" \
+        -F "autoCreate=true" \
+        -F "projectName=llm-proxy" \
+        -F "projectVersion=${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}" \
+        -F "bom=@build/reports/bom.json"
+      echo "SBOM отправлен в Dependency-Track"
+
+# ════════════════════════════════════════════════════════════════════════════
+# СТЕЙДЖ: package
+# Сборка и публикация Docker-образа в GitLab Container Registry.
+# Запускается только на default-ветке и при создании тега версии.
+# ════════════════════════════════════════════════════════════════════════════
+package:docker:
+  stage: package
+  image: docker:27
+  services:
+    - docker:27-dind
+  needs: ["build", "test", "sbom:generate"]
+  before_script:
+    - docker login -u "$CI_REGISTRY_USER" -p "$CI_REGISTRY_PASSWORD" "$CI_REGISTRY"
+  rules:
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_TAG'
+  variables:
+    DOCKER_TLS_CERTDIR: "/certs"
+  script:
+    - |
+      TAG="${CI_COMMIT_TAG:-$CI_COMMIT_SHORT_SHA}"
+      docker build \
+        --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
+        --label "org.opencontainers.image.version=$TAG" \
+        --label "org.opencontainers.image.source=$CI_PROJECT_URL" \
+        -t "$IMAGE_NAME:$TAG" \
+        -t "$IMAGE_NAME:latest" \
+        .
+      docker push "$IMAGE_NAME:$TAG"
+      docker push "$IMAGE_NAME:latest"
+      echo "IMAGE_TAG=$TAG" > build/docker.env
+  artifacts:
+    reports:
+      dotenv: build/docker.env
+    expire_in: 1 day

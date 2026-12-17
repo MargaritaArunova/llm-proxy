@@ -1,0 +1,11 @@
+# Профиль для офлайн-запуска без PostgreSQL (Astra Linux без сети, стенд, быстрый старт).
+# Активируется: java -jar llm-proxy.jar serve --spring.profiles.active=offline
+# или: SPRING_PROFILES_ACTIVE=offline
+spring:
+  datasource:
+    url: jdbc:h2:file:${LLM_PROXY_DB_PATH:./data/llm_proxy}
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+    hikari:
+      maximum-pool-size: 1

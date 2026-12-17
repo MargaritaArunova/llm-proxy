@@ -1,0 +1,51 @@
+server:
+  address: ${LLM_PROXY_BIND_HOST:127.0.0.1}
+  port: ${LLM_PROXY_PORT:8080}
+  shutdown: graceful
+
+spring:
+  application:
+    name: llm-proxy
+
+  # ── база данных ──────────────────────────────────────────────────────────
+  # Режим PostgreSQL: задайте LLM_PROXY_DB_URL, LLM_PROXY_DB_USER, LLM_PROXY_DB_PASSWORD.
+  # Режим H2 (офлайн): оставьте LLM_PROXY_DB_URL пустым — используется файловая H2.
+  datasource:
+    url: ${LLM_PROXY_DB_URL:jdbc:h2:file:${LLM_PROXY_DB_PATH:./data/llm_proxy}}
+    username: ${LLM_PROXY_DB_USER:sa}
+    password: ${LLM_PROXY_DB_PASSWORD:}
+    hikari:
+      # для PG — стандартный пул; для H2 — один поток достаточно
+      maximum-pool-size: ${LLM_PROXY_DB_POOL_SIZE:5}
+      connection-timeout: 10000
+      validation-timeout: 3000
+
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate
+    # диалект определяется автоматически по драйверу; явно не задаём
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+  liquibase:
+    change-log: classpath:db/changelog/db.changelog-master.xml
+
+  jackson:
+    property-naming-strategy: SNAKE_CASE
+    serialization:
+      write-dates-as-timestamps: false
+
+  web:
+    resources:
+      add-mappings: false
+  mvc:
+    throw-exception-if-no-handler-found: true
+
+app:
+  upstream:
+    url: ${LLM_UPSTREAM_URL:}
+    api-key: ${LLM_UPSTREAM_API_KEY:}
+    timeout-seconds: ${LLM_UPSTREAM_TIMEOUT_S:10}

@@ -1,0 +1,25 @@
+# Gradle
+.gradle/
+build/
+!gradle/wrapper/gradle-wrapper.jar
+
+# IDE
+.idea/
+*.iml
+
+# Локальная БД и пользовательские данные
+data/
+*.mv.db
+*.trace.db
+
+# Офлайн-комплекты поставки
+dist/
+
+# Секреты и локальные конфигурации
+.env
+*.env
+.env.*
+!deploy/llm-proxy.env.example
+!docker.env.example
+
+task/

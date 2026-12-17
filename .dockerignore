@@ -1,0 +1,13 @@
+.gradle/
+build/
+data/
+dist/
+docs/
+task/
+*.iml
+.idea/
+*.md
+*.env
+.env
+deploy/
+scripts/

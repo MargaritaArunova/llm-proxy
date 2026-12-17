@@ -1,0 +1,17 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:llm_proxy_test;DB_CLOSE_DELAY=-1
+    driver-class-name: org.h2.Driver
+    username: sa
+    password: ""
+  jpa:
+    hibernate:
+      ddl-auto: validate
+  liquibase:
+    enabled: true
+
+app:
+  upstream:
+    url: http://127.0.0.1:1/complete
+    api-key: super-secret-upstream-key
+    timeout-seconds: 5

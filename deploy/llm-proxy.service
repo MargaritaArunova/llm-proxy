@@ -1,0 +1,37 @@
+[Unit]
+Description=llm-proxy — прокси запросов к корпоративной LLM
+Documentation=file:/opt/llm-proxy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=llmproxy
+Group=llmproxy
+WorkingDirectory=/opt/llm-proxy
+EnvironmentFile=/etc/llm-proxy/llm-proxy.env
+ExecStart=/opt/llm-proxy/jre/bin/java -Xms64m -Xmx256m -jar /opt/llm-proxy/llm-proxy.jar serve
+Restart=on-failure
+RestartSec=5
+SuccessExitStatus=143
+TimeoutStopSec=20
+UMask=0027
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/llm-proxy /var/log/llm-proxy
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+CapabilityBoundingSet=
+LockPersonality=true
+LimitNOFILE=4096
+
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

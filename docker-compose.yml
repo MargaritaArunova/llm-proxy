@@ -1,0 +1,108 @@
+services:
+
+  # ── PostgreSQL ─────────────────────────────────────────────────────────────
+  db:
+    image: postgres:16-alpine
+    container_name: llm-proxy-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: llmproxy
+      POSTGRES_USER: llmproxy
+      # задать в .env.docker или через --env-file; в этом файле не хранить
+      POSTGRES_PASSWORD: ${LLM_PROXY_DB_PASSWORD:-changeme}
+    volumes:
+      - llm-proxy-pgdata:/var/lib/postgresql/data
+    ports:
+      # доступ к БД только с loopback хоста (для psql/миграций); не публиковать наружу
+      - "127.0.0.1:5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U llmproxy -d llmproxy"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+      - DAC_READ_SEARCH
+    security_opt:
+      - no-new-privileges:true
+
+  # ── llm-proxy ──────────────────────────────────────────────────────────────
+  llm-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: llm-proxy:1.0.0
+    container_name: llm-proxy
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+
+    # Скопируйте docker.env.example в .env.docker, заполните секреты и запустите:
+    #   docker compose --env-file .env.docker up -d
+    # Или задайте переменные ниже (секреты в этом файле не хранить).
+    environment:
+      LLM_PROXY_BIND_HOST: "0.0.0.0"
+      LLM_PROXY_PORT: "8080"
+      # PostgreSQL — основной режим
+      LLM_PROXY_DB_URL: "jdbc:postgresql://db:5432/llmproxy"
+      LLM_PROXY_DB_USER: "llmproxy"
+      LLM_PROXY_DB_PASSWORD: "${LLM_PROXY_DB_PASSWORD:-changeme}"
+      LLM_PROXY_DB_POOL_SIZE: "5"
+      LLM_UPSTREAM_TIMEOUT_S: "10"
+      LOGGING_FILE_NAME: "/logs/llm-proxy.log"
+      # LLM_UPSTREAM_URL и LLM_UPSTREAM_API_KEY — передавать через --env-file или переменные окружения
+
+    ports:
+      # пробрасываем только на loopback
+      - "127.0.0.1:8080:8080"
+
+    volumes:
+      - llm-proxy-logs:/logs
+
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,noexec,nosuid
+
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 15s
+      timeout: 3s
+      start_period: 20s
+      retries: 3
+
+  # ── Заглушка LLM — только для ручного тестирования ────────────────────────
+  # Режимы: ok | http_error | bad_response | no_tokens | delay
+  # Пример: docker compose --profile stub up -d
+  # LLM_UPSTREAM_URL для llm-proxy в этом случае: http://llm-stub:11434/complete
+  llm-stub:
+    image: python:3.12-alpine
+    profiles: ["stub"]
+    command: ["python3", "/app/llm-stub.py"]
+    volumes:
+      - ./scripts/llm-stub.py:/app/llm-stub.py:ro
+    environment:
+      STUB_PORT: "11434"
+      STUB_MODE: "ok"
+      STUB_DELAY_S: "15"
+      STUB_TOKENS_IN: "42"
+      STUB_TOKENS_OUT: "128"
+    ports:
+      - "127.0.0.1:11434:11434"
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  llm-proxy-pgdata:
+  llm-proxy-logs:
